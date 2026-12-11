@@ -205,8 +205,9 @@ function encodeGif(enc, all, side, step, colors) {
   return gif.bytes();
 }
 
-// GIF を正方形・上限サイズ未満に作り直す（動きは残す）
-async function convertGif(file) {
+// GIF を正方形・上限サイズ未満に作り直す（動きは残す）。maxFrames: コマ数の上限
+// 返り値: {blob, frames（出来上がりのコマ数）, total（元のコマ数）}
+async function convertGif(file, maxFrames = Infinity) {
   const enc = await import("./vendor/gifenc.esm.js");
   let reader;
   try {
@@ -214,6 +215,8 @@ async function convertGif(file) {
   } catch (_) {
     throw new Error("GIF を読み込めませんでした");
   }
+  const total = reader.numFrames();
+  const base = Math.max(1, Math.ceil(total / maxFrames)); // 上限に収めるための間引き
   const big = Math.max(reader.width, reader.height);
   const top = Math.min(Math.max(big, MIN_PX), 128);
   // 大きさ → コマ数 → 色数 の順に少しずつ軽くしていく
@@ -223,8 +226,8 @@ async function convertGif(file) {
   let lastSide = 0;
   for (const [side, step, colors] of tries) {
     if (side !== lastSide) { frames = readGifFrames(reader, side); lastSide = side; }
-    const bytes = encodeGif(enc, frames, side, step, colors);
-    if (bytes.length < MAX_BYTES) return new Blob([bytes], { type: "image/gif" });
+    const bytes = encodeGif(enc, frames, side, step * base, colors);
+    if (bytes.length < MAX_BYTES) return { blob: new Blob([bytes], { type: "image/gif" }), frames: Math.ceil(total / (step * base)), total };
     await sleep(0); // 画面が固まらないよう一息つく
   }
   throw new Error("GIF が重すぎて、登録できる大きさまで軽くできませんでした（コマ数を減らしてお試しください）");
@@ -240,9 +243,9 @@ async function prepare(file) {
     const fits = w === h && w >= MIN_PX && w <= MAX_PX && file.size < MAX_BYTES;
 
     if (isGif) {
-      if (fits) return { blob: file.type === "image/gif" ? file : new Blob([file], { type: "image/gif" }), filename: file.name, note: "" };
-      const blob = await convertGif(file);
-      return { blob, filename: file.name, note: "サイズを自動調整しました" };
+      if (fits) return { blob: file.type === "image/gif" ? file : new Blob([file], { type: "image/gif" }), filename: file.name, note: "", gif: file, asIs: true };
+      const made = await convertGif(file);
+      return { blob: made.blob, filename: file.name, note: "サイズを自動調整しました", gif: file, frames: made.frames };
     }
 
     const okType = /^image\/(png|jpeg)$/.test(file.type);
@@ -275,6 +278,9 @@ async function addFiles(fileList) {
       item.blob = p.blob;
       item.filename = p.filename;
       item.message = p.note;
+      item.gif = p.gif || null; // 元の GIF（断られたときの作り直し用）
+      item.asIs = !!p.asIs;
+      item.frames = p.frames || 0;
       try {
         const bmp = await createImageBitmap(p.blob);
         item.info = `${bmp.width}×${bmp.height}・${Math.ceil(p.blob.size / 1024)}KB`;
@@ -299,6 +305,7 @@ async function addFiles(fileList) {
 function nameProblem(item) {
   if (!item.name) return "名前を入れてください";
   if (!NAME_RE.test(item.name)) return "半角の小文字・数字・- _ だけ使えます";
+  if (item.name.length < 2) return "2文字以上にしてください";
   if (items.some((o) => o !== item && o.state !== "done" && o.name === item.name)) return "同じ名前が重なっています";
   return "";
 }
@@ -308,8 +315,8 @@ const uploadable = (item) => (item.state === "ready" || item.state === "error") 
 /* ---------- 表示 ---------- */
 
 function statusOf(item) {
-  if (item.state === "done") return ["ok", "✓ 登録しました"];
-  if (item.state === "uploading") return ["warn", "登録中…"];
+  if (item.state === "done") return ["ok", "✓ 登録しました" + (item.doneNote ? `（${item.doneNote}）` : "")];
+  if (item.state === "uploading") return ["warn", item.message && item.message.startsWith("作り直して") ? item.message : "登録中…"];
   if (item.state === "invalid") return ["ng", item.message];
   const np = nameProblem(item);
   if (np) return ["ng", np];
@@ -434,8 +441,42 @@ async function createEmoji(item) {
     if ((res.status === 429 || res.status >= 500) && attempt < 3) { await sleep(2000 * (attempt + 1)); continue; }
     let json = null;
     try { json = await res.json(); } catch (_) { /* 本文なし */ }
-    throw new Error(explain(res.status, json));
+    const err = new Error(explain(res.status, json));
+    err.status = res.status;
+    throw err;
   }
+}
+
+// Google が GIF を断ったとき、作り直したり、コマ数を減らしたりして再挑戦する。
+// （公開されていない制限があるらしく、条件を満たした GIF でも断られることがあるため）
+async function retryGif(item, firstError) {
+  const plans = [];
+  if (item.asIs) plans.push(Infinity); // まずは形式だけ作り直す
+  for (const limit of [40, 20, 10]) plans.push(limit);
+  let lastFrames = item.asIs ? Infinity : item.frames;
+  for (const limit of plans) {
+    let made;
+    try {
+      made = await convertGif(item.gif, limit);
+    } catch (_) {
+      continue;
+    }
+    if (made.frames >= lastFrames) continue; // さっきと同じ内容になるので飛ばす
+    lastFrames = made.frames;
+    item.message = `作り直して再挑戦しています…（${made.frames} コマ）`;
+    updateRow(item);
+    item.blob = made.blob;
+    try {
+      const res = await createEmoji(item);
+      item.doneNote = made.frames < made.total ? `コマ数を ${made.total} → ${made.frames} に減らしました` : "形式を作り直しました";
+      return res;
+    } catch (e) {
+      if (e.status !== 400) throw e;
+    }
+    await sleep(250);
+  }
+  firstError.message += "（コマ数を減らして作り直しても、この GIF は受け付けられませんでした）";
+  throw firstError;
 }
 
 async function uploadAll() {
@@ -459,7 +500,13 @@ async function uploadAll() {
     item.state = "uploading";
     updateRow(item);
     try {
-      const made = await createEmoji(item);
+      let made;
+      try {
+        made = await createEmoji(item);
+      } catch (e) {
+        if (e.status !== 400 || !item.gif) throw e;
+        made = await retryGif(item, e);
+      }
       item.resource = (made && made.name) || "";
       item.state = "done";
     } catch (e) {
