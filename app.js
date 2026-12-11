@@ -9,6 +9,7 @@ const MIN_PX = 64;
 const MAX_PX = 500;
 const TARGET_PX = 256; // 自動調整するときの大きさ
 const NAME_RE = /^[a-z0-9]+([-_][a-z0-9]+)*$/;
+const EXT = { "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif" };
 const STORAGE_KEY = "gchat-emoji-client-id";
 
 const $ = (id) => document.getElementById(id);
@@ -228,7 +229,7 @@ async function prepare(file) {
     const fits = w === h && w >= MIN_PX && w <= MAX_PX && file.size < MAX_BYTES;
 
     if (isGif) {
-      if (fits) return { blob: file, filename: file.name, note: "" };
+      if (fits) return { blob: file.type === "image/gif" ? file : new Blob([file], { type: "image/gif" }), filename: file.name, note: "" };
       const blob = await convertGif(file);
       return { blob, filename: file.name, note: "サイズを自動調整しました" };
     }
@@ -403,7 +404,8 @@ function explain(status, body) {
 async function createEmoji(item) {
   const body = JSON.stringify({
     emojiName: `:${item.name}:`,
-    payload: { filename: item.filename, fileContent: await toBase64(item.blob) },
+    // 送るファイル名は「絵文字の名前.拡張子」に統一する（日本語・空白・.jpeg などで断られないように）
+    payload: { filename: `${item.name}.${EXT[item.blob.type] || "png"}`, fileContent: await toBase64(item.blob) },
   });
   for (let attempt = 0; ; attempt++) {
     const res = await fetch(API, {
