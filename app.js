@@ -5,7 +5,11 @@ const NOTIFY_SPACE = (CFG.notifySpace || "").trim(); // 通知先のスペース
 const SCOPE = "https://www.googleapis.com/auth/chat.customemojis" + (NOTIFY_SPACE ? " https://www.googleapis.com/auth/chat.messages.create" : "");
 // 「使用状況を調べる」を押したときだけ追加でお願いする権限（参加しているスペースとメッセージの読み取り）
 const SCOPE_USAGE = " https://www.googleapis.com/auth/chat.spaces.readonly https://www.googleapis.com/auth/chat.messages.readonly";
-const USAGE_SCOPE_KEY = "gchat-emoji-usage-scope";
+// 何度も許可を求めないよう、必要な権限は最初のログインでまとめてお願いする
+// （メールアドレスは、管理者かどうかの判定と、2 回目以降のログインを省くために使う）
+const SCOPE_ALL = SCOPE + SCOPE_USAGE + " https://www.googleapis.com/auth/userinfo.email";
+const SESSION_KEY = "gchat-emoji-session"; // ログイン状態（このブラウザの中だけに保存）
+const ADMIN_HASHES = (CFG.adminHashes || []).map((h) => String(h).toLowerCase());
 const API = "https://chat.googleapis.com/v1/customEmojis";
 // Google Chat の上限は 256KB 未満。送るときに文字へ変換すると約 1.33 倍にふくらむため、
 // それでも 256KB を超えないよう、余裕をもって 190KB 未満に抑える。
@@ -26,8 +30,9 @@ let token = null;
 let tokenExpiry = 0;
 let tokenClient = null;
 let busy = false;
-let wantUsage = localStorage.getItem(USAGE_SCOPE_KEY) === "1"; // 使用状況の権限もあわせてお願いするか
-let usageGranted = false; // 使用状況の権限をもらえたか
+let usageGranted = false; // 使用状況を調べる権限をもらえたか
+let userEmail = ""; // ログインした人のメールアドレス
+let isAdmin = false; // 管理者として登録されている人か
 
 /* ---------- クライアント ID ---------- */
 
@@ -46,29 +51,105 @@ function refreshSetup() {
 
 /* ---------- ログイン ---------- */
 
-function requestToken() {
+async function sha256(text) {
+  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return [...new Uint8Array(buf)].map((x) => x.toString(16).padStart(2, "0")).join("");
+}
+
+// 管理者かどうかを確かめる（config.js には、メールアドレスそのものではなく変換した値を置いている）
+async function refreshAdmin() {
+  try {
+    isAdmin = !!userEmail && ADMIN_HASHES.includes(await sha256(userEmail.trim().toLowerCase()));
+  } catch (_) {
+    isAdmin = false;
+  }
+}
+
+function saveSession() {
+  try {
+    localStorage.setItem(SESSION_KEY, JSON.stringify({ token, tokenExpiry, usageGranted, email: userEmail }));
+  } catch (_) { /* 保存できなくても続ける */ }
+}
+
+function clearSession() {
+  token = null;
+  tokenExpiry = 0;
+  usageGranted = false;
+  userEmail = "";
+  isAdmin = false;
+  try { localStorage.removeItem(SESSION_KEY); } catch (_) { /* 何もしない */ }
+}
+
+// ページを開き直しても、有効期限（約 1 時間）のあいだはログインしたままにする
+async function restoreSession() {
+  let s = null;
+  try { s = JSON.parse(localStorage.getItem(SESSION_KEY) || "null"); } catch (_) { /* こわれていたら無視 */ }
+  if (!s) return;
+  userEmail = s.email || "";
+  if (s.token && Date.now() < s.tokenExpiry) {
+    token = s.token;
+    tokenExpiry = s.tokenExpiry;
+    usageGranted = !!s.usageGranted;
+  }
+  await refreshAdmin();
+  loginChanged();
+}
+
+// ログインの状態が変わったら、画面の表示をそろえる
+function loginChanged() {
+  if (token && Date.now() < tokenExpiry) {
+    setLoginStatus("✓ ログイン済み" + (userEmail ? `（${userEmail}）` : ""), true);
+    $("login").textContent = "ログインし直す";
+    $("login").classList.remove("primary");
+  } else if (userEmail) {
+    setLoginStatus("前回のログインを覚えています。そのまま操作を始められます。", false);
+  } else {
+    setLoginStatus("まだログインしていません", false);
+    $("login").textContent = "Google でログイン";
+    $("login").classList.add("primary");
+  }
+  if (typeof window.onEmojiLogin === "function") window.onEmojiLogin();
+}
+
+// forceConsent: 許可の画面をもう一度出す（権限が足りなかったとき用）
+function requestToken(forceConsent) {
   return new Promise((resolve, reject) => {
     if (!window.google || !google.accounts || !google.accounts.oauth2) {
       reject(new Error("Google のログイン部品を読み込めませんでした。ページを再読み込みしてください。"));
       return;
     }
-    tokenClient = google.accounts.oauth2.initTokenClient({
+    const config = {
       client_id: getClientId(),
-      scope: SCOPE + (wantUsage ? SCOPE_USAGE : ""),
-      callback: (res) => {
+      scope: SCOPE_ALL,
+      callback: async (res) => {
         if (res.error) {
           reject(new Error("ログインできませんでした（" + res.error + "）"));
           return;
         }
         token = res.access_token;
-        usageGranted = wantUsage && google.accounts.oauth2.hasGrantedAllScopes(res, ...SCOPE_USAGE.trim().split(" "));
+        usageGranted = google.accounts.oauth2.hasGrantedAllScopes(res, ...SCOPE_USAGE.trim().split(" "));
         tokenExpiry = Date.now() + (Number(res.expires_in) || 3600) * 1000 - 60000;
+        try {
+          const info = await fetch("https://www.googleapis.com/oauth2/v3/userinfo", { headers: { Authorization: "Bearer " + token } });
+          if (info.ok) userEmail = (await info.json()).email || userEmail;
+        } catch (_) { /* メールアドレスが分からなくても、登録などは続けられる */ }
+        await refreshAdmin();
+        saveSession();
+        loginChanged();
         resolve(token);
       },
       error_callback: (err) => {
         reject(new Error(err && err.type === "popup_closed" ? "ログイン画面が閉じられました。" : "ログインできませんでした。ポップアップがブロックされていないかご確認ください。"));
       },
-    });
+    };
+    if (forceConsent) {
+      config.prompt = "consent";
+    } else if (userEmail) {
+      // 2 回目以降は、アカウント選びや許可の画面を出さずに自動で通す
+      config.prompt = "";
+      config.login_hint = userEmail;
+    }
+    tokenClient = google.accounts.oauth2.initTokenClient(config);
     tokenClient.requestAccessToken();
   });
 }
@@ -503,7 +584,6 @@ async function uploadAll() {
   if (busy) return;
   try {
     await ensureToken();
-    setLoginStatus("✓ ログイン済み", true);
   } catch (e) {
     alert(e.message);
     return;
@@ -595,15 +675,16 @@ $("save-client-id").addEventListener("click", () => {
 $("change-client-id").addEventListener("click", () => {
   $("client-id").value = localStorage.getItem(STORAGE_KEY) || "";
   localStorage.removeItem(STORAGE_KEY);
-  token = null;
-  setLoginStatus("まだログインしていません", false);
+  clearSession();
+  loginChanged();
   refreshSetup();
 });
 
 $("login").addEventListener("click", async () => {
   try {
+    // このボタンは、アカウントを選び直したいときにも使えるよう、前回の記憶を使わない
+    userEmail = "";
     await requestToken();
-    setLoginStatus("✓ ログイン済み", true);
   } catch (e) {
     alert(e.message);
   }
@@ -633,5 +714,6 @@ $("clear").addEventListener("click", () => {
 $("upload").addEventListener("click", uploadAll);
 
 refreshSetup();
+restoreSession();
 $("origin").textContent = location.origin;
 $("notify-wrap").hidden = !NOTIFY_SPACE;

@@ -21,6 +21,8 @@ let failedIds = new Map(); // 削除できなかった絵文字 id → 理由
 let view = []; // いまの条件で表示対象になっている絵文字
 let shown = 0; // そのうち画面に並べ終えた数
 let working = false; // 調査中・削除中
+let loading = false; // 一覧を読み込んでいる最中か
+let loadedOnce = false; // 一覧を一度でも読み込もうとしたか
 let stopAsked = false;
 
 function loadUsage() {
@@ -35,7 +37,7 @@ function loadUsage() {
 const usedCount = (e) => (usage && usage.counts[e.id]) || 0;
 // 管理者モードでなければ、選べるのは自分が追加したものだけ
 // （実際に削除できるかどうかは Google 側でも確かめられるので、ここは押しまちがい防止の役目）
-const adminMode = () => $("m-admin").checked;
+const adminMode = () => isAdmin && $("m-admin").checked;
 const canPick = (id) => adminMode() || mine.has(id);
 
 /* ---------- 通信 ---------- */
@@ -70,10 +72,19 @@ async function chatJson(url) {
 /* ---------- 一覧の読み込み ---------- */
 
 async function loadEmojis() {
-  if (working) return;
+  if (working || loading) return;
+  loading = true;
+  loadedOnce = true;
+  try {
+    await loadEmojisNow();
+  } finally {
+    loading = false;
+  }
+}
+
+async function loadEmojisNow() {
   try {
     await ensureToken();
-    setLoginStatus("✓ ログイン済み", true);
   } catch (e) {
     alert(e.message);
     return;
@@ -228,7 +239,7 @@ function refresh() {
   $("m-mine-note").textContent = !mineKnown
     ? "⚠ 自分が追加した絵文字を確認できませんでした。「一覧を読み込み直す」をお試しください。"
     : adminMode()
-      ? "管理者モード：すべての絵文字を選べます。管理者の権限がない場合は、ほかの人の絵文字は Google 側で断られます。"
+      ? "管理者モード：すべての絵文字を選んで削除できます。"
       : `あなたが追加した絵文字は ${mine.size} 個です。削除できるのは、自分が追加したものだけです（ほかは薄く表示されます）。`;
   $("m-count").textContent = `全 ${emojis.length} 個のうち ${view.length} 個を表示` +
     (usage ? `（使用中 ${usedTotal} 個 ／ 使われていない ${emojis.length - usedTotal} 個）` : "");
@@ -284,16 +295,11 @@ async function listAll(url, key) {
 
 async function scanUsage() {
   if (working) return;
-  // 追加の権限（スペースとメッセージの読み取り）をお願いする
-  if (!usageGranted) {
-    wantUsage = true;
-    token = null;
-  }
   try {
     await ensureToken();
-    setLoginStatus("✓ ログイン済み", true);
+    // スペースとメッセージを読む権限が足りないときだけ、許可の画面をもう一度出す
+    if (!usageGranted) await requestToken(true);
     if (!usageGranted) throw new Error("使用状況を調べるための権限が許可されませんでした。ログイン画面で、すべての項目にチェックを入れてください。");
-    localStorage.setItem(USAGE_SCOPE_KEY, "1");
   } catch (e) {
     alert(e.message);
     return;
@@ -479,7 +485,22 @@ function showTab(name) {
   $("tabbtn-add").setAttribute("aria-selected", manage ? "false" : "true");
   $("tabbtn-manage").setAttribute("aria-selected", manage ? "true" : "false");
   try { localStorage.setItem(TAB_KEY, name); } catch (_) { /* 覚えられなくても続ける */ }
+  autoLoad();
 }
+
+// ログイン済みなら、タブを開いただけで一覧を読み込む（ボタンを押す手間を省く）
+function autoLoad() {
+  if ($("tab-manage").hidden || loadedOnce || working) return;
+  if (token && Date.now() < tokenExpiry) loadEmojis();
+}
+
+// ログインの状態が変わったとき（app.js から呼ばれる）
+window.onEmojiLogin = () => {
+  $("m-admin-row").hidden = !isAdmin;
+  picked = new Set([...picked].filter(canPick));
+  if (emojis.length) refresh();
+  autoLoad();
+};
 $("tabbtn-add").addEventListener("click", () => showTab("add"));
 $("tabbtn-manage").addEventListener("click", () => showTab("manage"));
 
@@ -497,7 +518,7 @@ $("m-search").addEventListener("input", () => {
 });
 ["m-sort", "m-hide-used", "m-only-picked", "m-only-mine"].forEach((id) => $(id).addEventListener("change", refresh));
 
-$("m-admin").checked = localStorage.getItem(ADMIN_KEY) === "1";
+$("m-admin").checked = localStorage.getItem(ADMIN_KEY) !== "0";
 $("m-admin").addEventListener("change", () => {
   try { localStorage.setItem(ADMIN_KEY, adminMode() ? "1" : "0"); } catch (_) { /* 覚えられなくても続ける */ }
   // 管理者モードをやめたら、ほかの人の絵文字は選択から外す
@@ -547,3 +568,5 @@ window.addEventListener("beforeunload", (e) => {
 });
 
 showTab(location.hash === "#manage" || localStorage.getItem(TAB_KEY) === "manage" ? "manage" : "add");
+// app.js 側のログイン確認が先に終わっていた場合に備えて、ここでも一度そろえる
+window.onEmojiLogin();
