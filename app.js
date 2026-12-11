@@ -1,6 +1,8 @@
 "use strict";
 
-const SCOPE = "https://www.googleapis.com/auth/chat.customemojis";
+const CFG = window.EMOJI_APP_CONFIG || {};
+const NOTIFY_SPACE = (CFG.notifySpace || "").trim(); // 通知先のスペース（空なら通知しない）
+const SCOPE = "https://www.googleapis.com/auth/chat.customemojis" + (NOTIFY_SPACE ? " https://www.googleapis.com/auth/chat.messages.create" : "");
 const API = "https://chat.googleapis.com/v1/customEmojis";
 const MAX_BYTES = 256 * 1024; // Google Chat の上限（256KB 未満）
 const MIN_PX = 64;
@@ -409,7 +411,7 @@ async function createEmoji(item) {
       headers: { Authorization: "Bearer " + (await ensureToken()), "Content-Type": "application/json" },
       body,
     });
-    if (res.ok) return;
+    if (res.ok) return res.json().catch(() => ({}));
     if (res.status === 401 && attempt < 1) { token = null; continue; }
     if ((res.status === 429 || res.status >= 500) && attempt < 3) { await sleep(2000 * (attempt + 1)); continue; }
     let json = null;
@@ -439,7 +441,8 @@ async function uploadAll() {
     item.state = "uploading";
     updateRow(item);
     try {
-      await createEmoji(item);
+      const made = await createEmoji(item);
+      item.resource = (made && made.name) || "";
       item.state = "done";
     } catch (e) {
       item.state = "error";
@@ -450,9 +453,46 @@ async function uploadAll() {
     updateRow(item);
     await sleep(250); // 連続送信しすぎないように少し待つ
   }
+  const added = targets.filter((i) => i.state === "done");
+  if (NOTIFY_SPACE && $("notify").checked && added.length) await notify(added);
   busy = false;
   items.forEach(updateRow);
   updateSummary();
+}
+
+/* ---------- スペースへのお知らせ ---------- */
+
+async function postMessage(text) {
+  const res = await fetch(`https://chat.googleapis.com/v1/spaces/${encodeURIComponent(NOTIFY_SPACE)}/messages`, {
+    method: "POST",
+    headers: { Authorization: "Bearer " + (await ensureToken()), "Content-Type": "application/json" },
+    body: JSON.stringify({ text }),
+  });
+  return res.status;
+}
+
+async function notify(added) {
+  const el = $("notify-status");
+  el.className = "muted";
+  el.textContent = "スペースにお知らせを送っています…";
+  try {
+    const PER = 30; // 1通に載せる数（長くなりすぎないように分ける）
+    for (let i = 0; i < added.length; i += PER) {
+      const part = added.slice(i, i + PER);
+      const head = i === 0 ? `🎉 新しい絵文字が ${added.length} 個追加されました！` : "（つづき）";
+      const line = (it, withEmoji) => (withEmoji ? `<${it.resource || "customEmojis/:" + it.name + ":"}> ` : "") + "`:" + it.name + ":`";
+      let status = await postMessage(head + "\n" + part.map((it) => line(it, true)).join("\n"));
+      // 絵文字つきで断られたら、名前だけで送り直す
+      if (status === 400) status = await postMessage(head + "\n" + part.map((it) => line(it, false)).join("\n"));
+      if (status === 403 || status === 404) throw new Error("通知先のスペースに参加しているかご確認ください");
+      if (status < 200 || status >= 300) throw new Error(`エラー（${status}）`);
+    }
+    el.className = "status ok";
+    el.textContent = "✓ スペースにお知らせしました";
+  } catch (e) {
+    el.className = "status ng";
+    el.textContent = "絵文字は登録できましたが、お知らせは送れませんでした：" + (e.message || "通信に失敗しました");
+  }
 }
 
 /* ---------- 画面の操作 ---------- */
@@ -509,3 +549,4 @@ $("upload").addEventListener("click", uploadAll);
 
 refreshSetup();
 $("origin").textContent = location.origin;
+$("notify-wrap").hidden = !NOTIFY_SPACE;

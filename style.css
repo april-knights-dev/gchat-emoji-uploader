@@ -46,3 +46,5 @@ details { margin:8px 0 12px; font-size:.9rem; }
 summary { cursor:pointer; color:var(--main); }
 details ol { margin:8px 0 0; padding-left:22px; }
 code { background:#eef1f6; padding:1px 6px; border-radius:4px; font-size:.85rem; }
+#notify-wrap { margin-top:10px; font-size:.9rem; } #notify-wrap label { cursor:pointer; }
+#notify-status { max-width:none; text-align:left; }
