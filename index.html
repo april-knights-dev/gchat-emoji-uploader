@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Google Chat 絵文字まとめて追加</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>Google Chat 絵文字まとめて追加</h1>
+  <p class="lead">画像をまとめて入れるだけで、カスタム絵文字を一括で登録できます。</p>
+</header>
+
+<main>
+  <section class="card" id="step-setup" hidden>
+    <h2><span class="num">0</span>はじめの設定（最初の1回だけ）</h2>
+    <p>Google Cloud で発行した「OAuth クライアント ID」を貼り付けてください。</p>
+    <details>
+      <summary>発行のしかた（社内の詳しい方・管理者の方向け）</summary>
+      <ol>
+        <li><a href="https://console.cloud.google.com/" target="_blank" rel="noopener">Google Cloud コンソール</a>でプロジェクトを用意します。</li>
+        <li>「Google Chat API」を有効にし、「構成」でアプリ名・アイコン・説明を入れて保存します。</li>
+        <li>「OAuth 同意画面」を<b>内部</b>向けで設定します。</li>
+        <li>「認証情報」→「OAuth クライアント ID」→ 種類は<b>ウェブ アプリケーション</b>。<br>
+          「承認済みの JavaScript 生成元」に <code id="origin"></code> を追加します。</li>
+        <li>できあがったクライアント ID をここに貼り付けます。</li>
+      </ol>
+    </details>
+    <div class="row">
+      <input type="text" id="client-id" placeholder="xxxxxxxx.apps.googleusercontent.com" autocomplete="off">
+      <button id="save-client-id" class="btn">保存する</button>
+    </div>
+  </section>
+
+  <section class="card" id="step-login">
+    <h2><span class="num">1</span>Google にログイン</h2>
+    <div class="row">
+      <button id="login" class="btn primary">Google でログイン</button>
+      <span id="login-status" class="muted">まだログインしていません</span>
+      <button id="change-client-id" class="link" hidden>クライアント ID を変更</button>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2><span class="num">2</span>画像を入れる</h2>
+    <div id="drop" tabindex="0" role="button" aria-label="画像を選ぶ">
+      <p class="drop-main">ここに画像をまとめてドラッグ＆ドロップ</p>
+      <p class="muted">またはクリックして選ぶ（PNG / JPG / GIF）</p>
+      <input type="file" id="file" accept="image/*" multiple hidden>
+    </div>
+    <ul class="notes">
+      <li>絵文字の名前はファイル名から自動で入ります。あとから直せます。</li>
+      <li>名前に使えるのは <b>半角の小文字・数字・ハイフン(-)・アンダーバー(_)</b> だけです。</li>
+      <li>PNG / JPG は自動で正方形・適切なサイズに整えます。GIF はそのまま使うので、正方形（64〜500px）・256KB未満にしてください。</li>
+    </ul>
+  </section>
+
+  <section class="card" id="step-list" hidden>
+    <h2><span class="num">3</span>名前を確認して登録</h2>
+    <div class="row toolbar">
+      <span id="summary" class="muted"></span>
+      <span class="spacer"></span>
+      <button id="clear" class="btn">すべて消す</button>
+      <button id="upload" class="btn primary">まとめて登録する</button>
+    </div>
+    <div id="progress" hidden><div id="bar"></div></div>
+    <ul id="list"></ul>
+  </section>
+</main>
+
+<footer class="muted">画像はあなたのブラウザから Google に直接送られます。ほかのサーバーには保存されません。</footer>
+
+<script src="config.js"></script>
+<script src="https://accounts.google.com/gsi/client" async defer></script>
+<script src="app.js"></script>
+</body>
+</html>
