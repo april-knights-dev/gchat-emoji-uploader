@@ -4,7 +4,9 @@ const CFG = window.EMOJI_APP_CONFIG || {};
 const NOTIFY_SPACE = (CFG.notifySpace || "").trim(); // 通知先のスペース（空なら通知しない）
 const SCOPE = "https://www.googleapis.com/auth/chat.customemojis" + (NOTIFY_SPACE ? " https://www.googleapis.com/auth/chat.messages.create" : "");
 const API = "https://chat.googleapis.com/v1/customEmojis";
-const MAX_BYTES = 256 * 1024; // Google Chat の上限（256KB 未満）
+// Google Chat の上限は 256KB 未満。送るときに文字へ変換すると約 1.33 倍にふくらむため、
+// それでも 256KB を超えないよう、余裕をもって 190KB 未満に抑える。
+const MAX_BYTES = 190 * 1024;
 const MIN_PX = 64;
 const MAX_PX = 500;
 const TARGET_PX = 256; // 自動調整するときの大きさ
@@ -184,17 +186,26 @@ function encodeGif(enc, all, side, step, colors) {
   const clear = palette.length; // 透明用の色番号
   palette.push([0, 0, 0]);
 
+  // 透明な部分がまったく無い GIF は「前のコマから変わった所だけ」を書いて軽くする
+  const opaque = frames.every((f) => { for (let p = 3; p < f.data.length; p += 4) if (f.data[p] < 128) return false; return true; });
   const gif = GIFEncoder();
+  let shown = null; // いま画面に出ている色番号
   frames.forEach((f, i) => {
     const index = applyPalette(f.data, palette, "rgb565");
-    for (let p = 0; p < index.length; p++) if (f.data[p * 4 + 3] < 128) index[p] = clear;
-    gif.writeFrame(index, side, side, { palette: i === 0 ? palette : undefined, delay: f.delay, transparent: true, transparentIndex: clear, dispose: 2, repeat: 0 });
+    if (opaque) {
+      const full = index.slice();
+      if (shown) for (let p = 0; p < index.length; p++) if (index[p] === shown[p]) index[p] = clear;
+      shown = full;
+    } else {
+      for (let p = 0; p < index.length; p++) if (f.data[p * 4 + 3] < 128) index[p] = clear;
+    }
+    gif.writeFrame(index, side, side, { palette: i === 0 ? palette : undefined, delay: f.delay, transparent: true, transparentIndex: clear, dispose: opaque ? 1 : 2, repeat: 0 });
   });
   gif.finish();
   return gif.bytes();
 }
 
-// GIF を正方形・256KB 未満に作り直す（動きは残す）
+// GIF を正方形・上限サイズ未満に作り直す（動きは残す）
 async function convertGif(file) {
   const enc = await import("./vendor/gifenc.esm.js");
   let reader;
@@ -206,7 +217,7 @@ async function convertGif(file) {
   const big = Math.max(reader.width, reader.height);
   const top = Math.min(Math.max(big, MIN_PX), 128);
   // 大きさ → コマ数 → 色数 の順に少しずつ軽くしていく
-  const tries = [[top, 1, 256], [96, 1, 256], [64, 1, 256], [64, 2, 256], [64, 2, 64], [64, 3, 32], [64, 4, 16]]
+  const tries = [[top, 1, 256], [96, 1, 256], [64, 1, 256], [64, 1, 64], [64, 2, 64], [64, 3, 32], [64, 4, 16]]
     .filter(([s, st], i) => i === 0 || s < top || (s === top && st > 1));
   let frames = null;
   let lastSide = 0;
@@ -216,7 +227,7 @@ async function convertGif(file) {
     if (bytes.length < MAX_BYTES) return new Blob([bytes], { type: "image/gif" });
     await sleep(0); // 画面が固まらないよう一息つく
   }
-  throw new Error("GIF が重すぎて 256KB 未満にできませんでした（コマ数を減らしてお試しください）");
+  throw new Error("GIF が重すぎて、登録できる大きさまで軽くできませんでした（コマ数を減らしてお試しください）");
 }
 
 // 1ファイルを絵文字用に整える。返り値: {blob, filename, note} / 失敗時は throw
@@ -243,7 +254,7 @@ async function prepare(file) {
       side = Math.max(MIN_PX, Math.floor(side * 0.8));
       blob = await drawSquare(img, side);
     }
-    if (!blob || blob.size >= MAX_BYTES) throw new Error("256KB 未満に収められませんでした");
+    if (!blob || blob.size >= MAX_BYTES) throw new Error("登録できる大きさまで軽くできませんでした");
     return { blob, filename: file.name.replace(/\.[^.]+$/, "") + ".png", note: "サイズを自動調整しました" };
   } finally {
     URL.revokeObjectURL(url);
@@ -264,6 +275,11 @@ async function addFiles(fileList) {
       item.blob = p.blob;
       item.filename = p.filename;
       item.message = p.note;
+      try {
+        const bmp = await createImageBitmap(p.blob);
+        item.info = `${bmp.width}×${bmp.height}・${Math.ceil(p.blob.size / 1024)}KB`;
+        bmp.close();
+      } catch (_) { /* 表示用なので失敗しても続ける */ }
       if (p.blob !== file) {
         URL.revokeObjectURL(item.url);
         item.url = URL.createObjectURL(p.blob);
@@ -357,7 +373,7 @@ function render() {
     wrap.append(c1, input, c2);
     const fn = document.createElement("div");
     fn.className = "file";
-    fn.textContent = item.filename;
+    fn.textContent = item.filename + (item.info ? `（${item.info}）` : "");
     mid.append(wrap, fn);
 
     const st = document.createElement("div");
