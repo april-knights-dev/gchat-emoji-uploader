@@ -76,3 +76,7 @@ dialog::backdrop { background:rgba(31,39,51,.45); }
 #m-confirm-list img { width:36px; height:36px; object-fit:contain; }
 #m-confirm .status { max-width:none; text-align:left; }
 .m-left { max-width:none; text-align:left; }
+.emoji .own { font-size:.68rem; color:var(--main); font-weight:600; }
+.emoji.locked { cursor:not-allowed; opacity:.5; background:#f7f8fb; }
+.emoji.locked:hover { background:#f7f8fb; }
+.m-admin-row { padding-top:10px; border-top:1px solid var(--line); }
