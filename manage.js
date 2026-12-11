@@ -5,6 +5,7 @@
 
 const USAGE_KEY = "gchat-emoji-usage"; // 使用状況の調査結果（このブラウザに保存）
 const TAB_KEY = "gchat-emoji-tab";
+const ADMIN_KEY = "gchat-emoji-admin-mode";
 const CHUNK = 300; // 一度に画面へ並べる数
 const USAGE_DAYS = 365; // 何日前までさかのぼって調べるか
 const PARALLEL = 4; // 同時に調べるスペースの数
@@ -13,6 +14,8 @@ const MSG_FIELDS = "nextPageToken,messages(emojiReactionSummaries(emoji(customEm
 
 let emojis = []; // {id, name, img}
 let usage = loadUsage(); // {at, since, spaces, failed, counts:{id:回数}} または null
+let mine = new Set(); // 自分が追加した絵文字の id
+let mineKnown = false; // 「自分が追加したもの」を取得できたか
 let picked = new Set(); // 削除するつもりで選んだ絵文字の id
 let failedIds = new Map(); // 削除できなかった絵文字 id → 理由
 let view = []; // いまの条件で表示対象になっている絵文字
@@ -30,6 +33,10 @@ function loadUsage() {
 }
 
 const usedCount = (e) => (usage && usage.counts[e.id]) || 0;
+// 管理者モードでなければ、選べるのは自分が追加したものだけ
+// （実際に削除できるかどうかは Google 側でも確かめられるので、ここは押しまちがい防止の役目）
+const adminMode = () => $("m-admin").checked;
+const canPick = (id) => adminMode() || mine.has(id);
 
 /* ---------- 通信 ---------- */
 
@@ -87,10 +94,28 @@ async function loadEmojis() {
       status.textContent = `読み込み中… ${all.length} 個`;
       pageToken = json.nextPageToken || "";
     } while (pageToken);
+    // 自分が追加したものだけを別に取得して、しるしをつける
+    const own = new Set();
+    let ownOk = true;
+    try {
+      pageToken = "";
+      do {
+        const json = await chatJson(`${API}?pageSize=200&filter=` + encodeURIComponent('creator("users/me")') + (pageToken ? "&pageToken=" + encodeURIComponent(pageToken) : ""));
+        (json.customEmojis || []).forEach((e) => {
+          const id = e.uid || String(e.name || "").split("/")[1];
+          if (id) own.add(id);
+        });
+        pageToken = json.nextPageToken || "";
+      } while (pageToken);
+    } catch (_) {
+      ownOk = false;
+    }
+    mine = own;
+    mineKnown = ownOk;
     emojis = all;
     // 一覧から消えた絵文字は、選択からも外す
     const alive = new Set(emojis.map((e) => e.id));
-    picked = new Set([...picked].filter((id) => alive.has(id)));
+    picked = new Set([...picked].filter((id) => alive.has(id) && canPick(id)));
     failedIds = new Map([...failedIds].filter(([id]) => alive.has(id)));
     status.textContent = `✓ ${emojis.length} 個を読み込みました`;
     status.className = "status ok m-left";
@@ -133,6 +158,12 @@ function makeCard(e) {
   nm.className = "nm";
   nm.textContent = e.name;
   card.appendChild(nm);
+  if (mine.has(e.id)) {
+    const own = document.createElement("span");
+    own.className = "own";
+    own.textContent = "自分が追加";
+    card.appendChild(own);
+  }
   const n = usedCount(e);
   if (n) {
     const use = document.createElement("span");
@@ -155,8 +186,10 @@ function paintCard(card, id) {
   const on = picked.has(id);
   card.classList.toggle("picked", on);
   card.classList.toggle("failed", failedIds.has(id));
+  card.classList.toggle("locked", !canPick(id));
   card.setAttribute("aria-pressed", on ? "true" : "false");
-  if (failedIds.has(id)) card.title = "削除できませんでした：" + failedIds.get(id);
+  if (!canPick(id)) card.title = "ほかの人が追加した絵文字は、管理者だけが削除できます";
+  else if (failedIds.has(id)) card.title = "削除できませんでした：" + failedIds.get(id);
 }
 
 function showMore() {
@@ -172,10 +205,12 @@ function refresh() {
   const words = $("m-search").value.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const hideUsed = !!usage && $("m-hide-used").checked;
   const onlyPicked = $("m-only-picked").checked;
+  const onlyMine = $("m-only-mine").checked;
   const sort = $("m-sort").value;
 
   view = emojis.filter((e) => {
     if (onlyPicked) return picked.has(e.id);
+    if (onlyMine && !mine.has(e.id)) return false;
     if (hideUsed && usedCount(e) && !picked.has(e.id)) return false;
     return words.every((w) => e.name.toLowerCase().includes(w));
   });
@@ -190,6 +225,11 @@ function refresh() {
   $("m-empty").hidden = view.length > 0;
 
   const usedTotal = usage ? emojis.filter(usedCount).length : 0;
+  $("m-mine-note").textContent = !mineKnown
+    ? "⚠ 自分が追加した絵文字を確認できませんでした。「一覧を読み込み直す」をお試しください。"
+    : adminMode()
+      ? "管理者モード：すべての絵文字を選べます。管理者の権限がない場合は、ほかの人の絵文字は Google 側で断られます。"
+      : `あなたが追加した絵文字は ${mine.size} 個です。削除できるのは、自分が追加したものだけです（ほかは薄く表示されます）。`;
   $("m-count").textContent = `全 ${emojis.length} 個のうち ${view.length} 個を表示` +
     (usage ? `（使用中 ${usedTotal} 個 ／ 使われていない ${emojis.length - usedTotal} 個）` : "");
   $("m-hide-used").disabled = !usage;
@@ -221,7 +261,7 @@ function refreshUsageStatus() {
 function setWorking(on) {
   working = on;
   stopAsked = false;
-  ["m-load", "m-scan", "m-pick-all", "m-pick-none"].forEach((id) => { $(id).disabled = on; });
+  ["m-load", "m-scan", "m-pick-all", "m-pick-none", "m-admin"].forEach((id) => { $(id).disabled = on; });
   $("m-stop").hidden = !on;
   $("m-stop").disabled = false;
   $("m-progress").hidden = !on;
@@ -331,14 +371,14 @@ async function scanUsage() {
 
 function explainDelete(status, msg) {
   if (status === 404 && /chat app/i.test(msg)) return "このアプリの設定では削除できません（Google Cloud で Chat API の「構成」が必要です）";
-  if (status === 403 || status === 404) return "権限がないか、すでに削除されています（自分が追加したもの以外は、管理者だけが削除できます）";
+  if (status === 403 || status === 404) return "権限がないか、すでに削除されています（ほかの人が追加したものは、管理者だけが削除できます）";
   if (status === 429) return "混み合っています。少し待ってからもう一度お試しください";
   return `エラー（${status}）` + (msg ? "：" + msg : "");
 }
 
 function askDelete() {
   if (working || !picked.size) return;
-  const targets = emojis.filter((e) => picked.has(e.id));
+  const targets = emojis.filter((e) => picked.has(e.id) && canPick(e.id));
   const used = targets.filter(usedCount);
   $("m-confirm-text").textContent = `選んだ ${targets.length} 個の絵文字を、Google Chat から削除します。`;
   $("m-confirm-used").hidden = !used.length;
@@ -366,7 +406,7 @@ async function deletePicked() {
     alert(e.message);
     return;
   }
-  const targets = emojis.filter((e) => picked.has(e.id));
+  const targets = emojis.filter((e) => picked.has(e.id) && canPick(e.id));
   setWorking(true);
   const result = $("m-result");
   result.hidden = true;
@@ -455,12 +495,21 @@ $("m-search").addEventListener("input", () => {
   clearTimeout(searchTimer);
   searchTimer = setTimeout(refresh, 150);
 });
-["m-sort", "m-hide-used", "m-only-picked"].forEach((id) => $(id).addEventListener("change", refresh));
+["m-sort", "m-hide-used", "m-only-picked", "m-only-mine"].forEach((id) => $(id).addEventListener("change", refresh));
+
+$("m-admin").checked = localStorage.getItem(ADMIN_KEY) === "1";
+$("m-admin").addEventListener("change", () => {
+  try { localStorage.setItem(ADMIN_KEY, adminMode() ? "1" : "0"); } catch (_) { /* 覚えられなくても続ける */ }
+  // 管理者モードをやめたら、ほかの人の絵文字は選択から外す
+  picked = new Set([...picked].filter(canPick));
+  refresh();
+});
 
 $("m-grid").addEventListener("click", (ev) => {
   const card = ev.target.closest(".emoji");
   if (!card || working) return;
   const id = card.dataset.id;
+  if (!canPick(id)) return;
   if (picked.has(id)) picked.delete(id);
   else picked.add(id);
   paintCard(card, id);
@@ -469,7 +518,7 @@ $("m-grid").addEventListener("click", (ev) => {
 
 // 「表示中をすべて選ぶ」では、使用中のものは選ばない
 $("m-pick-all").addEventListener("click", () => {
-  view.forEach((e) => { if (!usedCount(e)) picked.add(e.id); });
+  view.forEach((e) => { if (!usedCount(e) && canPick(e.id)) picked.add(e.id); });
   $("m-grid").querySelectorAll(".emoji").forEach((c) => paintCard(c, c.dataset.id));
   refreshPicked();
 });
