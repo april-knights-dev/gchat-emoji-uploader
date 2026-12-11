@@ -161,15 +161,17 @@ function readGifFrames(reader, side) {
   return frames;
 }
 
-// コマの一覧から GIF を書き出す。step: 何コマおきに使うか / colors: 色数
-function encodeGif(enc, all, side, step, colors) {
+// コマの一覧から GIF を書き出す。count: 残すコマ数 / colors: 色数
+function encodeGif(enc, all, side, count, colors) {
   const { GIFEncoder, quantize, applyPalette } = enc;
-  // 間引き（飛ばしたコマの待ち時間は、残すコマに足す）
+  // 全体からまんべんなく count コマを選ぶ（飛ばしたコマの待ち時間は、残すコマに足す）
   const frames = [];
-  for (let i = 0; i < all.length; i += step) {
+  for (let i = 0; i < count; i++) {
+    const from = Math.floor((i * all.length) / count);
+    const to = Math.floor(((i + 1) * all.length) / count);
     let delay = 0;
-    for (let j = i; j < Math.min(i + step, all.length); j++) delay += all[j].delay;
-    frames.push({ data: all[i].data, delay });
+    for (let j = from; j < to; j++) delay += all[j].delay;
+    frames.push({ data: all[from].data, delay });
   }
   // 全体で共通の色見本を、数コマ分の色から作る（速く・軽くするため）
   const picks = Math.min(frames.length, 6);
@@ -216,7 +218,7 @@ async function convertGif(file, maxFrames = Infinity) {
     throw new Error("GIF を読み込めませんでした");
   }
   const total = reader.numFrames();
-  const base = Math.max(1, Math.ceil(total / maxFrames)); // 上限に収めるための間引き
+  const keep = Math.max(1, Math.min(total, maxFrames));
   const big = Math.max(reader.width, reader.height);
   const top = Math.min(Math.max(big, MIN_PX), 128);
   // 大きさ → コマ数 → 色数 の順に少しずつ軽くしていく
@@ -226,8 +228,9 @@ async function convertGif(file, maxFrames = Infinity) {
   let lastSide = 0;
   for (const [side, step, colors] of tries) {
     if (side !== lastSide) { frames = readGifFrames(reader, side); lastSide = side; }
-    const bytes = encodeGif(enc, frames, side, step * base, colors);
-    if (bytes.length < MAX_BYTES) return { blob: new Blob([bytes], { type: "image/gif" }), frames: Math.ceil(total / (step * base)), total };
+    const count = Math.ceil(keep / step);
+    const bytes = encodeGif(enc, frames, side, count, colors);
+    if (bytes.length < MAX_BYTES) return { blob: new Blob([bytes], { type: "image/gif" }), frames: count, total };
     await sleep(0); // 画面が固まらないよう一息つく
   }
   throw new Error("GIF が重すぎて、登録できる大きさまで軽くできませんでした（コマ数を減らしてお試しください）");
@@ -450,30 +453,41 @@ async function createEmoji(item) {
 // Google が GIF を断ったとき、作り直したり、コマ数を減らしたりして再挑戦する。
 // （公開されていない制限があるらしく、条件を満たした GIF でも断られることがあるため）
 async function retryGif(item, firstError) {
-  const plans = [];
-  if (item.asIs) plans.push(Infinity); // まずは形式だけ作り直す
-  for (const limit of [40, 20, 10]) plans.push(limit);
-  let lastFrames = item.asIs ? Infinity : item.frames;
-  for (const limit of plans) {
+  const attempt = async (limit) => {
     let made;
     try {
       made = await convertGif(item.gif, limit);
     } catch (_) {
-      continue;
+      return null;
     }
-    if (made.frames >= lastFrames) continue; // さっきと同じ内容になるので飛ばす
-    lastFrames = made.frames;
     item.message = `作り直して再挑戦しています…（${made.frames} コマ）`;
     updateRow(item);
     item.blob = made.blob;
     try {
       const res = await createEmoji(item);
       item.doneNote = made.frames < made.total ? `コマ数を ${made.total} → ${made.frames} に減らしました` : "形式を作り直しました";
-      return res;
+      return { res, frames: made.frames };
     } catch (e) {
       if (e.status !== 400) throw e;
+      await sleep(250);
+      return { res: null, frames: made.frames };
     }
-    await sleep(250);
+  };
+
+  let from = item.frames; // すでに断られたコマ数
+  if (item.asIs) {
+    // まずはコマ数そのままで、形式だけ作り直してみる
+    const r = await attempt(Infinity);
+    if (r && r.res) return r.res;
+    if (r) from = r.frames;
+  }
+  // なるべく多くのコマを残せるよう、上から少しずつ減らして最初に通ったところで止める
+  // （30コマ以下なら1コマずつ。多いときは試す回数が30回ほどに収まる幅で減らす）
+  const step = Math.max(1, Math.round(from / 30));
+  for (let n = from - step; n >= 2; n -= step) {
+    const r = await attempt(n);
+    if (r && r.res) return r.res;
+    if (r && r.frames < n) n = r.frames; // 重さの都合でさらに減っていたら、そこから続ける
   }
   firstError.message += "（コマ数を減らして作り直しても、この GIF は受け付けられませんでした）";
   throw firstError;
