@@ -3,13 +3,13 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Google Chat 絵文字まとめて追加</title>
-<link rel="stylesheet" href="style.css?v=7">
+<title>Google Chat 絵文字の追加と整理</title>
+<link rel="stylesheet" href="style.css?v=8">
 </head>
 <body>
 <header>
-  <h1>Google Chat 絵文字まとめて追加</h1>
-  <p class="lead">画像をまとめて入れるだけで、カスタム絵文字を一括で登録できます。</p>
+  <h1>Google Chat 絵文字の追加と整理</h1>
+  <p class="lead">カスタム絵文字をまとめて登録したり、一覧で見ながら使っていないものを整理したりできます。</p>
 </header>
 
 <main>
@@ -42,6 +42,12 @@
     </div>
   </section>
 
+  <nav class="tabs" role="tablist">
+    <button class="tab" id="tabbtn-add" role="tab" aria-controls="tab-add" aria-selected="true">絵文字を追加する</button>
+    <button class="tab" id="tabbtn-manage" role="tab" aria-controls="tab-manage" aria-selected="false">一覧を見る・整理する</button>
+  </nav>
+
+  <div id="tab-add" role="tabpanel">
   <section class="card">
     <h2><span class="num">2</span>画像を入れる</h2>
     <div id="drop" tabindex="0" role="button" aria-label="画像を選ぶ">
@@ -71,13 +77,75 @@
     <div id="progress" hidden><div id="bar"></div></div>
     <ul id="list"></ul>
   </section>
+  </div>
+
+  <div id="tab-manage" role="tabpanel" hidden>
+  <section class="card">
+    <h2><span class="num">2</span>絵文字の一覧</h2>
+    <div class="row">
+      <button id="m-load" class="btn primary">一覧を読み込む</button>
+      <span id="m-load-status" class="muted">登録されているカスタム絵文字を、すべて画像つきで表示します。</span>
+    </div>
+
+    <div id="m-tools" hidden>
+      <div class="row m-row">
+        <button id="m-scan" class="btn">使用状況を調べる（過去1年）</button>
+        <button id="m-stop" class="btn" hidden>中止する</button>
+        <span id="m-scan-status" class="muted"></span>
+      </div>
+      <p class="muted m-note">あなたが参加しているスペース・チャットの中で、リアクションや本文に使われた回数を数えます。参加していない場所での使用は分かりません。数分かかります。</p>
+      <div id="m-progress" class="progress" hidden><div id="m-bar"></div></div>
+
+      <div class="row m-row">
+        <input type="text" id="m-search" placeholder="名前でさがす（例：anime）" autocomplete="off">
+        <select id="m-sort" aria-label="並び順">
+          <option value="name">名前順</option>
+          <option value="unused">使用回数が少ない順</option>
+          <option value="used">使用回数が多い順</option>
+        </select>
+      </div>
+      <div class="row m-row">
+        <label><input type="checkbox" id="m-hide-used" checked disabled> 使用中のものを隠す</label>
+        <label><input type="checkbox" id="m-only-picked"> 選んだものだけ表示</label>
+        <span class="spacer"></span>
+        <button id="m-pick-all" class="btn">表示中をすべて選ぶ</button>
+        <button id="m-pick-none" class="btn">選択をすべて外す</button>
+      </div>
+      <p id="m-count" class="muted" aria-live="polite"></p>
+      <div id="m-grid"></div>
+      <div id="m-more"></div>
+      <p id="m-empty" class="muted" hidden>当てはまる絵文字がありません。</p>
+    </div>
+  </section>
+
+  <div id="m-action" hidden>
+    <span id="m-picked-count">選んだ数：0 個</span>
+    <span class="spacer"></span>
+    <button id="m-delete" class="btn danger" disabled>選んだものを削除する</button>
+  </div>
+  <div id="m-result" class="card" hidden></div>
+  </div>
 </main>
 
-<footer class="muted">画像はあなたのブラウザから Google に直接送られます。ほかのサーバーには保存されません。</footer>
+<dialog id="m-confirm">
+  <h2>本当に削除しますか？</h2>
+  <p id="m-confirm-text"></p>
+  <p id="m-confirm-used" class="status warn" hidden></p>
+  <div id="m-confirm-list"></div>
+  <p class="status ng">削除すると元に戻せません。過去のメッセージやリアクションでも表示されなくなります。</p>
+  <div class="row">
+    <span class="spacer"></span>
+    <button id="m-confirm-no" class="btn">やめる</button>
+    <button id="m-confirm-yes" class="btn danger">削除する</button>
+  </div>
+</dialog>
 
-<script src="config.js?v=7"></script>
+<footer class="muted">画像や一覧のやりとりは、あなたのブラウザと Google のあいだで直接行われます。ほかのサーバーには保存されません。</footer>
+
+<script src="config.js?v=8"></script>
 <script src="https://accounts.google.com/gsi/client" async defer></script>
 <script src="vendor/omggif.js"></script>
-<script src="app.js?v=7"></script>
+<script src="app.js?v=8"></script>
+<script src="manage.js?v=8"></script>
 </body>
 </html>

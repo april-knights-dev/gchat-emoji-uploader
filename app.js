@@ -3,6 +3,9 @@
 const CFG = window.EMOJI_APP_CONFIG || {};
 const NOTIFY_SPACE = (CFG.notifySpace || "").trim(); // 通知先のスペース（空なら通知しない）
 const SCOPE = "https://www.googleapis.com/auth/chat.customemojis" + (NOTIFY_SPACE ? " https://www.googleapis.com/auth/chat.messages.create" : "");
+// 「使用状況を調べる」を押したときだけ追加でお願いする権限（参加しているスペースとメッセージの読み取り）
+const SCOPE_USAGE = " https://www.googleapis.com/auth/chat.spaces.readonly https://www.googleapis.com/auth/chat.messages.readonly";
+const USAGE_SCOPE_KEY = "gchat-emoji-usage-scope";
 const API = "https://chat.googleapis.com/v1/customEmojis";
 // Google Chat の上限は 256KB 未満。送るときに文字へ変換すると約 1.33 倍にふくらむため、
 // それでも 256KB を超えないよう、余裕をもって 190KB 未満に抑える。
@@ -23,6 +26,8 @@ let token = null;
 let tokenExpiry = 0;
 let tokenClient = null;
 let busy = false;
+let wantUsage = localStorage.getItem(USAGE_SCOPE_KEY) === "1"; // 使用状況の権限もあわせてお願いするか
+let usageGranted = false; // 使用状況の権限をもらえたか
 
 /* ---------- クライアント ID ---------- */
 
@@ -49,13 +54,14 @@ function requestToken() {
     }
     tokenClient = google.accounts.oauth2.initTokenClient({
       client_id: getClientId(),
-      scope: SCOPE,
+      scope: SCOPE + (wantUsage ? SCOPE_USAGE : ""),
       callback: (res) => {
         if (res.error) {
           reject(new Error("ログインできませんでした（" + res.error + "）"));
           return;
         }
         token = res.access_token;
+        usageGranted = wantUsage && google.accounts.oauth2.hasGrantedAllScopes(res, ...SCOPE_USAGE.trim().split(" "));
         tokenExpiry = Date.now() + (Number(res.expires_in) || 3600) * 1000 - 60000;
         resolve(token);
       },
