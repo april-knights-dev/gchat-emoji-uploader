@@ -111,6 +111,111 @@ function drawSquare(img, side) {
   return new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
 }
 
+/* ---------- GIF（動く画像）の調整 ---------- */
+
+// GIF を読み、指定の大きさ（正方形）に整えたコマの一覧を作る
+function readGifFrames(reader, side) {
+  const W = reader.width;
+  const H = reader.height;
+  const n = reader.numFrames();
+  const pixels = new Uint8ClampedArray(W * H * 4);
+  const src = document.createElement("canvas");
+  src.width = W;
+  src.height = H;
+  const sctx = src.getContext("2d");
+  const dst = document.createElement("canvas");
+  dst.width = dst.height = side;
+  const dctx = dst.getContext("2d", { willReadFrequently: true });
+  dctx.imageSmoothingQuality = "high";
+  const scale = side / Math.max(W, H);
+  const dw = Math.max(1, Math.round(W * scale));
+  const dh = Math.max(1, Math.round(H * scale));
+  const dx = Math.round((side - dw) / 2);
+  const dy = Math.round((side - dh) / 2);
+
+  const frames = [];
+  let prev = null; // 前のコマの情報
+  let saved = null; // 「前の状態に戻す」用の控え
+  for (let i = 0; i < n; i++) {
+    const info = reader.frameInfo(i);
+    if (prev) {
+      if (prev.disposal === 2) {
+        for (let y = prev.y; y < prev.y + prev.height; y++) pixels.fill(0, (y * W + prev.x) * 4, (y * W + prev.x + prev.width) * 4);
+      } else if (prev.disposal === 3 && saved) {
+        pixels.set(saved);
+      }
+    }
+    saved = info.disposal === 3 ? pixels.slice() : null;
+    reader.decodeAndBlitFrameRGBA(i, pixels);
+    prev = info;
+    sctx.putImageData(new ImageData(pixels, W, H), 0, 0);
+    dctx.clearRect(0, 0, side, side);
+    dctx.drawImage(src, dx, dy, dw, dh);
+    frames.push({ data: dctx.getImageData(0, 0, side, side).data, delay: info.delay < 2 ? 100 : info.delay * 10 });
+  }
+  return frames;
+}
+
+// コマの一覧から GIF を書き出す。step: 何コマおきに使うか / colors: 色数
+function encodeGif(enc, all, side, step, colors) {
+  const { GIFEncoder, quantize, applyPalette } = enc;
+  // 間引き（飛ばしたコマの待ち時間は、残すコマに足す）
+  const frames = [];
+  for (let i = 0; i < all.length; i += step) {
+    let delay = 0;
+    for (let j = i; j < Math.min(i + step, all.length); j++) delay += all[j].delay;
+    frames.push({ data: all[i].data, delay });
+  }
+  // 全体で共通の色見本を、数コマ分の色から作る（速く・軽くするため）
+  const picks = Math.min(frames.length, 6);
+  const sample = new Uint8ClampedArray(picks * side * side * 4);
+  let len = 0;
+  for (let k = 0; k < picks; k++) {
+    const d = frames[Math.floor((k * frames.length) / picks)].data;
+    for (let p = 0; p < d.length; p += 4) {
+      if (d[p + 3] < 128) continue;
+      sample[len++] = d[p]; sample[len++] = d[p + 1]; sample[len++] = d[p + 2]; sample[len++] = 255;
+    }
+  }
+  const palette = len ? quantize(sample.subarray(0, len), colors - 1, { format: "rgb565" }) : [[0, 0, 0]];
+  const clear = palette.length; // 透明用の色番号
+  palette.push([0, 0, 0]);
+
+  const gif = GIFEncoder();
+  frames.forEach((f, i) => {
+    const index = applyPalette(f.data, palette, "rgb565");
+    for (let p = 0; p < index.length; p++) if (f.data[p * 4 + 3] < 128) index[p] = clear;
+    gif.writeFrame(index, side, side, { palette: i === 0 ? palette : undefined, delay: f.delay, transparent: true, transparentIndex: clear, dispose: 2, repeat: 0 });
+  });
+  gif.finish();
+  return gif.bytes();
+}
+
+// GIF を正方形・256KB 未満に作り直す（動きは残す）
+async function convertGif(file) {
+  const enc = await import("./vendor/gifenc.esm.js");
+  let reader;
+  try {
+    reader = new GifReader(new Uint8Array(await file.arrayBuffer()));
+  } catch (_) {
+    throw new Error("GIF を読み込めませんでした");
+  }
+  const big = Math.max(reader.width, reader.height);
+  const top = Math.min(Math.max(big, MIN_PX), 128);
+  // 大きさ → コマ数 → 色数 の順に少しずつ軽くしていく
+  const tries = [[top, 1, 256], [96, 1, 256], [64, 1, 256], [64, 2, 256], [64, 2, 64], [64, 3, 32], [64, 4, 16]]
+    .filter(([s, st], i) => i === 0 || s < top || (s === top && st > 1));
+  let frames = null;
+  let lastSide = 0;
+  for (const [side, step, colors] of tries) {
+    if (side !== lastSide) { frames = readGifFrames(reader, side); lastSide = side; }
+    const bytes = encodeGif(enc, frames, side, step, colors);
+    if (bytes.length < MAX_BYTES) return new Blob([bytes], { type: "image/gif" });
+    await sleep(0); // 画面が固まらないよう一息つく
+  }
+  throw new Error("GIF が重すぎて 256KB 未満にできませんでした（コマ数を減らしてお試しください）");
+}
+
 // 1ファイルを絵文字用に整える。返り値: {blob, filename, note} / 失敗時は throw
 async function prepare(file) {
   const isGif = file.type === "image/gif" || /\.gif$/i.test(file.name);
@@ -121,11 +226,9 @@ async function prepare(file) {
     const fits = w === h && w >= MIN_PX && w <= MAX_PX && file.size < MAX_BYTES;
 
     if (isGif) {
-      // GIF は動きを壊さないよう加工しない
-      if (w !== h) throw new Error(`GIF が正方形ではありません（${w}×${h}）`);
-      if (w < MIN_PX || w > MAX_PX) throw new Error(`GIF は 64〜500px にしてください（今は ${w}px）`);
-      if (file.size >= MAX_BYTES) throw new Error(`GIF が大きすぎます（${Math.round(file.size / 1024)}KB / 上限 256KB 未満）`);
-      return { blob: file, filename: file.name, note: "" };
+      if (fits) return { blob: file, filename: file.name, note: "" };
+      const blob = await convertGif(file);
+      return { blob, filename: file.name, note: "サイズを自動調整しました" };
     }
 
     const okType = /^image\/(png|jpeg)$/.test(file.type);
@@ -146,7 +249,12 @@ async function prepare(file) {
 
 async function addFiles(fileList) {
   const files = [...fileList].filter((f) => f.type.startsWith("image/") || /\.(png|jpe?g|gif|webp)$/i.test(f.name));
+  const label = document.querySelector(".drop-main");
+  const labelText = label.textContent;
+  let n = 0;
   for (const file of files) {
+    label.textContent = `画像を準備しています…（${++n} / ${files.length}）`;
+    await sleep(0);
     const item = { id: nextId++, filename: file.name, name: suggestName(file.name), blob: null, url: URL.createObjectURL(file), state: "ready", message: "" };
     try {
       const p = await prepare(file);
@@ -162,8 +270,9 @@ async function addFiles(fileList) {
       item.message = e.message;
     }
     items.push(item);
+    render();
   }
-  render();
+  label.textContent = labelText;
 }
 
 /* ---------- 名前のチェック ---------- */
