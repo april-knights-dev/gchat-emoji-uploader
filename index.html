@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Google Chat 絵文字の追加と整理</title>
-<link rel="stylesheet" href="style.css?v=9">
+<link rel="stylesheet" href="style.css?v=10">
 </head>
 <body>
 <header>
@@ -112,8 +112,8 @@
         <button id="m-pick-all" class="btn">表示中をすべて選ぶ</button>
         <button id="m-pick-none" class="btn">選択をすべて外す</button>
       </div>
-      <div class="row m-row m-admin-row">
-        <label><input type="checkbox" id="m-admin"> 管理者モード（管理者の方だけ：すべての絵文字を削除の対象にする）</label>
+      <div class="row m-row m-admin-row" id="m-admin-row" hidden>
+        <label><input type="checkbox" id="m-admin"> 管理者モード（すべての絵文字を削除の対象にする）</label>
       </div>
       <p id="m-mine-note" class="muted m-note"></p>
       <p id="m-count" class="muted" aria-live="polite"></p>
@@ -147,10 +147,10 @@
 
 <footer class="muted">画像や一覧のやりとりは、あなたのブラウザと Google のあいだで直接行われます。ほかのサーバーには保存されません。</footer>
 
-<script src="config.js?v=9"></script>
+<script src="config.js?v=10"></script>
 <script src="https://accounts.google.com/gsi/client" async defer></script>
 <script src="vendor/omggif.js"></script>
-<script src="app.js?v=9"></script>
-<script src="manage.js?v=9"></script>
+<script src="app.js?v=10"></script>
+<script src="manage.js?v=10"></script>
 </body>
 </html>
