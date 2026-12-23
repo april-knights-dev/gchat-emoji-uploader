@@ -631,7 +631,8 @@ async function postMessage(text) {
   const res = await fetch(`https://chat.googleapis.com/v1/spaces/${encodeURIComponent(NOTIFY_SPACE)}/messages`, {
     method: "POST",
     headers: { Authorization: "Bearer " + (await ensureToken()), "Content-Type": "application/json" },
-    body: JSON.stringify({ text }),
+    // 指定しないと Markdown として扱われ、改行が空白につぶれることがあるため、Chat 形式を明示する
+    body: JSON.stringify({ text, markupSyntax: "MARKUP_SYNTAX_CHAT" }),
   });
   return res.status;
 }
